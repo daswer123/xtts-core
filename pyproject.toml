@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xtts-core"
+version = "0.1.0"
+description = "Shared XTTS v2 inference, streaming, voice caching, and fine-tuning core for xtts-api-server, xtts-webui, and xtts-finetune-webui."
+readme = "README.md"
+license = { text = "MPL-2.0" }
+requires-python = ">=3.10,<3.13"
+authors = [
+    { name = "daswer123" },
+]
+keywords = ["xtts", "tts", "coqui", "speech-synthesis", "voice-cloning", "fine-tuning"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "coqui-tts[languages]>=0.26,<0.28",
+    "transformers>=4.43,<5.0",
+    "numpy>=1.24",
+    "requests>=2.28",
+    "packaging>=23.0",
+    "tqdm>=4.65",
+    "loguru>=0.7",
+    "pydantic>=2.0",
+    "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+train = [
+    "faster-whisper>=1.0",
+    "pandas>=2.0",
+    "coqui-tts-trainer>=0.2",
+]
+auralis = [
+    "auralis>=0.2",
+]
+deepspeed = [
+    "deepspeed>=0.14",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/daswer123/xtts-core"
+Repository = "https://github.com/daswer123/xtts-core"
+Issues = "https://github.com/daswer123/xtts-core/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["xtts_core"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/xtts_core",
+    "/tests",
+    "/README.md",
+    "/README.ru.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
