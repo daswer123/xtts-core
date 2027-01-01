@@ -11,7 +11,7 @@ import re
 import shutil
 from typing import Any, Callable
 
-from xtts_core.compat import patch_torch_load
+from xtts_core.compat import patch_torch_load, patch_torchaudio_load
 from xtts_core.config import TrainConfig
 from xtts_core.models import ModelStore
 from xtts_core.train.dataset import TrainDependencyError
@@ -174,6 +174,7 @@ class GPTFineTuner:
             ) from exc
 
         patch_torch_load()
+        patch_torchaudio_load()
 
         train_csv_path = Path(train_csv)
         eval_csv_path = Path(eval_csv)
