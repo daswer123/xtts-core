@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "xtts-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Shared XTTS v2 inference, streaming, voice caching, and fine-tuning core for xtts-api-server, xtts-webui, and xtts-finetune-webui."
 readme = "README.md"
 license = { text = "MPL-2.0" }

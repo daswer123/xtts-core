@@ -165,3 +165,45 @@ def safe_torch_load(path: Any, *args: Any, torch_module: Any | None = None, **kw
     torch_mod = _resolve_torch(torch_module)
     with torch_load_weights_only_false(torch_mod):
         return torch_mod.load(path, *args, **kwargs)
+
+
+def patch_torchaudio_load(
+    torchaudio_module: Any | None = None,
+    torch_module: Any | None = None,
+) -> bool:
+    """Idempotently wrap ``torchaudio.load`` with a ``soundfile`` fallback.
+
+    ``torchaudio>=2.9`` routes ``torchaudio.load`` through ``torchcodec`` by default,
+    which raises ``ImportError`` when ``torchcodec`` (or matching FFmpeg DLLs on Windows)
+    is not installed. This wrapper falls back to ``soundfile.read`` transparently.
+    """
+    with _TORCH_LOAD_LOCK:
+        ta_mod = torchaudio_module
+        if ta_mod is None:
+            try:
+                ta_mod = importlib.import_module("torchaudio")
+            except ImportError:
+                return False
+
+        current_load = getattr(ta_mod, "load", None)
+        if not callable(current_load):
+            return False
+        if getattr(current_load, "_xtts_core_patched", False):
+            return True
+
+        def _patched_ta_load(uri: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return current_load(uri, *args, **kwargs)
+            except (ImportError, RuntimeError) as exc:
+                msg = str(exc).lower()
+                if "torchcodec" not in msg and "backend" not in msg:
+                    raise
+                sf = importlib.import_module("soundfile")
+                torch_mod = _resolve_torch(torch_module)
+                data, sample_rate = sf.read(uri, dtype="float32", always_2d=True)
+                tensor = torch_mod.from_numpy(data.T.copy())
+                return tensor, int(sample_rate)
+
+        _patched_ta_load._xtts_core_patched = True  # type: ignore[attr-defined]
+        ta_mod.load = _patched_ta_load
+        return True

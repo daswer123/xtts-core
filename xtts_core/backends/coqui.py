@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import gc
 from pathlib import Path
 import time
@@ -11,7 +12,7 @@ from loguru import logger
 import numpy as np
 
 from xtts_core.backends.base import SynthesisResult, VoiceLatents
-from xtts_core.compat import torch_load_weights_only_false
+from xtts_core.compat import patch_torchaudio_load, torch_load_weights_only_false
 from xtts_core.config import DTypeOption, SynthesisConfig
 
 
@@ -54,6 +55,7 @@ class CoquiXttsBackend:
         self.model_id: str | None = None
         self.device: str = "cpu"
         self.active_dtype: str = "fp32"
+        self._autocast_dtype: Any = None
         self.deepspeed_active: bool = False
         self.decoder_compiled: bool = False
 
@@ -119,6 +121,8 @@ class CoquiXttsBackend:
         if not config_path.is_file():
             raise FileNotFoundError(f"XTTS config.json not found in {model_dir}")
 
+        patch_torchaudio_load(torch_module=torch)
+
         target_device = self._resolve_device(torch)
         dtype_name, torch_dtype = self._resolve_dtype(torch, target_device)
 
@@ -159,17 +163,20 @@ class CoquiXttsBackend:
                 )
 
         model.to(target_device)
-        if target_device.startswith("cuda") and not ds_active and dtype_name in ("fp16", "bf16"):
-            try:
-                model.to(dtype=torch_dtype)
-            except Exception as exc:
-                logger.warning(f"[coqui] Failed to cast model to {dtype_name} ({exc}); keeping fp32.")
-                dtype_name = "fp32"
+        # Keep model weights in fp32 so speaker_encoder (which expects float32 audio)
+        # never crashes with HalfTensor vs FloatTensor; apply fp16/bf16 via autocast
+        # during synthesize()/stream() when DeepSpeed is not active.
+        autocast_dtype = (
+            torch_dtype
+            if target_device.startswith("cuda") and not ds_active and dtype_name in ("fp16", "bf16")
+            else None
+        )
 
         self.model = model
         self.model_id = model_id
         self.device = target_device
         self.active_dtype = dtype_name
+        self._autocast_dtype = autocast_dtype
         self.deepspeed_active = ds_active
         self.decoder_compiled = self._try_compile_decoder(torch) if self.compile_decoder else False
 
@@ -229,6 +236,16 @@ class CoquiXttsBackend:
             speaker_embedding=speaker_embedding,
         )
 
+    def _autocast_context(self) -> Any:
+        if self._autocast_dtype is None or not self.device.startswith("cuda") or self.deepspeed_active:
+            return nullcontext()
+        try:
+            import torch
+
+            return torch.amp.autocast("cuda", dtype=self._autocast_dtype)
+        except Exception:
+            return nullcontext()
+
     def synthesize(
         self,
         text: str,
@@ -239,19 +256,20 @@ class CoquiXttsBackend:
         start = time.perf_counter()
         gpt_cond, spk_emb = self._align_latents(latents)
 
-        out = self.model.inference(
-            text=text,
-            language=config.language,
-            gpt_cond_latent=gpt_cond,
-            speaker_embedding=spk_emb,
-            temperature=config.temperature,
-            length_penalty=config.length_penalty,
-            repetition_penalty=config.repetition_penalty,
-            top_k=config.top_k,
-            top_p=config.top_p,
-            speed=config.speed,
-            enable_text_splitting=config.enable_text_splitting,
-        )
+        with self._autocast_context():
+            out = self.model.inference(
+                text=text,
+                language=config.language,
+                gpt_cond_latent=gpt_cond,
+                speaker_embedding=spk_emb,
+                temperature=config.temperature,
+                length_penalty=config.length_penalty,
+                repetition_penalty=config.repetition_penalty,
+                top_k=config.top_k,
+                top_p=config.top_p,
+                speed=config.speed,
+                enable_text_splitting=config.enable_text_splitting,
+            )
         wav = _to_float32_numpy(out["wav"])
         return SynthesisResult(
             wav=wav,
@@ -268,24 +286,25 @@ class CoquiXttsBackend:
         self._ensure_loaded()
         gpt_cond, spk_emb = self._align_latents(latents)
 
-        chunks = self.model.inference_stream(
-            text=text,
-            language=config.language,
-            gpt_cond_latent=gpt_cond,
-            speaker_embedding=spk_emb,
-            stream_chunk_size=config.stream_chunk_size,
-            overlap_wav_len=config.overlap_wav_len,
-            temperature=config.temperature,
-            length_penalty=config.length_penalty,
-            repetition_penalty=config.repetition_penalty,
-            top_k=config.top_k,
-            top_p=config.top_p,
-            speed=config.speed,
-            enable_text_splitting=config.enable_text_splitting,
-        )
-        for chunk in chunks:
-            if isinstance(chunk, list):
-                import torch
+        with self._autocast_context():
+            chunks = self.model.inference_stream(
+                text=text,
+                language=config.language,
+                gpt_cond_latent=gpt_cond,
+                speaker_embedding=spk_emb,
+                stream_chunk_size=config.stream_chunk_size,
+                overlap_wav_len=config.overlap_wav_len,
+                temperature=config.temperature,
+                length_penalty=config.length_penalty,
+                repetition_penalty=config.repetition_penalty,
+                top_k=config.top_k,
+                top_p=config.top_p,
+                speed=config.speed,
+                enable_text_splitting=config.enable_text_splitting,
+            )
+            for chunk in chunks:
+                if isinstance(chunk, list):
+                    import torch
 
-                chunk = torch.cat(chunk, dim=0)
-            yield _to_float32_numpy(chunk)
+                    chunk = torch.cat(chunk, dim=0)
+                yield _to_float32_numpy(chunk)

@@ -6,6 +6,7 @@ import types
 
 from xtts_core.compat import (
     patch_torch_load,
+    patch_torchaudio_load,
     register_xtts_safe_globals,
     reset_safe_globals_state,
     safe_torch_load,
@@ -102,3 +103,25 @@ def test_safe_torch_load_helper():
     torch_mod, _, _ = _make_fake_torch()
     result = safe_torch_load("weights.pth", map_location="cpu", torch_module=torch_mod)
     assert result == {"loaded": "weights.pth", "weights_only": False}
+
+
+def test_patch_torchaudio_load_soundfile_fallback(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    wav_path = tmp_path / "sample.wav"
+    samples = np.linspace(-0.5, 0.5, 2400, dtype=np.float32)
+    sf.write(wav_path, samples, 24000)
+
+    def broken_load(uri, *args, **kwargs):
+        raise ImportError("TorchCodec is required for load_with_torchcodec.")
+
+    fake_ta = types.SimpleNamespace(load=broken_load)
+    fake_torch = types.SimpleNamespace(from_numpy=lambda arr: arr)
+
+    assert patch_torchaudio_load(fake_ta, torch_module=fake_torch) is True
+    assert patch_torchaudio_load(fake_ta, torch_module=fake_torch) is True  # idempotent
+
+    tensor, sr = fake_ta.load(str(wav_path))
+    assert sr == 24000
+    assert tensor.shape == (1, 2400)
